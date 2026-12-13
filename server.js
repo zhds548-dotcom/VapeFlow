@@ -164,8 +164,8 @@ get('/api/config', (req, id) => publicConfig(id));
 get('/healthz', () => ({ ok: true }));
 
 get('/api/admin/ui', () => ({
-  html: fs.readFileSync(path.join(__dirname, 'admin', 'ui.html'), 'utf8'),
-  js: fs.readFileSync(path.join(__dirname, 'admin', 'ui.js'), 'utf8'),
+  html: fs.readFileSync(findFile('admin', 'ui.html'), 'utf8'),
+  js: fs.readFileSync(findFile('admin', 'ui.js'), 'utf8'),
 }));
 get('/api/admin/state', (req, id) => adminState(id));
 
@@ -278,7 +278,13 @@ post('/api/order', async (b, id, req) => {
 const NEEDS_OWNER = new Set(['/api/admin/admins/add', '/api/admin/admins/remove']);
 
 // ---------- страница мини-аппа ----------
-const INDEX = path.join(__dirname, 'public', 'index.html');
+// Файлы ищем и в папках, и в корне (если GitHub загрузил всё без папок).
+function findFile(...parts) {
+  const name = parts[parts.length - 1];
+  for (const p of [path.join(__dirname, ...parts), path.join(__dirname, name)]) if (fs.existsSync(p)) return p;
+  return path.join(__dirname, ...parts);
+}
+const INDEX = findFile('public', 'index.html');
 let indexCache = null;
 function indexPage() {
   const st = fs.statSync(INDEX);
