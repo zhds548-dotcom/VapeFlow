@@ -1,0 +1,78 @@
+<style>
+#admin .ap{position:relative;height:94%;max-height:94%;max-width:640px;display:flex;flex-direction:column;padding-bottom:0}
+#admin .ap h2{padding-right:30px}
+#admin .atabs{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin:0 0 12px}
+#admin .atabs button,#admin .aseg button,#admin .achips button,#admin .abtn{font-family:inherit;font-weight:800;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--mut);border-radius:14px;box-shadow:0 3px 0 var(--line)}
+#admin .atabs button{padding:11px 0;font-size:11px;letter-spacing:-.2px}
+#admin .atabs button.on,#admin .aseg button.on,#admin .achips button.on{background:var(--ac);color:#fff;border-color:var(--ac);box-shadow:0 3px 0 var(--acd)}
+#admin .abody{flex:1;overflow:auto;padding:2px 2px calc(24px + env(safe-area-inset-bottom,0px))}
+#admin .aseg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+#admin .aseg.three{grid-template-columns:repeat(3,1fr)}
+#admin .aseg button{padding:12px 4px;font-size:14px}
+#admin .achips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+#admin .achips button{padding:8px 12px;font-size:13px;border-radius:20px}
+#admin .afi,#admin .acard input[type=text],#admin .acard input[type=number],#admin .acard input[type=datetime-local],#admin .acard select{width:100%;padding:11px 12px;border-radius:12px;border:2px solid var(--line);background:var(--card);color:var(--tx);font-size:15px;font-family:inherit;outline:none}
+#admin .afi{margin-bottom:10px}
+#admin textarea{width:100%;min-height:150px;padding:11px 12px;border-radius:12px;border:2px solid var(--line);background:var(--card);color:var(--tx);font-size:14px;line-height:1.45;font-family:inherit;outline:none;resize:vertical;margin-top:4px}
+#admin textarea:focus{border-color:var(--ac)}
+#admin .cnt2{font-size:11px;color:var(--mut);text-align:right;font-weight:600}
+#admin .hj{font-size:13px;font-weight:700;line-height:1.4;padding:9px 0;border-top:1px solid var(--line)}
+#admin .hj small{display:block;color:var(--mut);font-weight:600;font-size:12px}
+#admin .afi:focus,#admin .acard input:focus{border-color:var(--ac)}
+#admin .acard{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px;box-shadow:0 3px 0 var(--line)}
+#admin .acard h3{margin:0 0 10px;font-size:16px}
+#admin .acard label.f{display:block;font-size:12px;font-weight:700;color:var(--mut);margin-bottom:10px}
+#admin .acard label.f input,#admin .acard label.f select{margin-top:4px;color:var(--tx);font-weight:600}
+#admin .g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#admin .g2>*,#admin .g4>*{min-width:0}
+#admin input[type=datetime-local]{min-width:0;max-width:100%;-webkit-appearance:none;appearance:none}
+#admin .hint{font-size:12px;color:var(--mut);font-weight:600;line-height:1.4;margin:-4px 0 10px}
+#admin .ar{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:9px 10px;margin-bottom:6px}
+#admin .ar.dim{opacity:.55}
+#admin .ai{flex:1;min-width:0;font-size:13px;font-weight:700;line-height:1.25}
+#admin .ai small{display:block;color:var(--mut);font-weight:600;font-size:12px}
+#admin .ai .bad{color:#e11d2e;font-weight:800}
+#admin .ahide{font-family:inherit;font-size:11px;font-weight:700;padding:6px 8px;border-radius:10px;border:1px solid var(--line);background:var(--chip);color:var(--mut);cursor:pointer}
+#admin .sw{position:relative;width:48px;height:28px;flex:none;display:inline-block}
+#admin .sw input{opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+#admin .sw i{position:absolute;inset:0;background:var(--line);border-radius:14px;transition:background .2s}
+#admin .sw i:after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s}
+#admin .sw input:checked+i{background:var(--ok)}
+#admin .sw input:checked+i:after{transform:translateX(20px)}
+#admin .abtn{padding:11px 14px;font-size:14px;color:var(--tx)}
+#admin .abtn.pri{background:var(--ac);color:#fff;border-color:var(--ac);box-shadow:0 3px 0 var(--acd)}
+#admin .abtn.red{color:#e11d2e}
+#admin .abtn.full{width:100%;margin-top:6px}
+#admin .abtn:active{transform:translateY(3px);box-shadow:none}
+#admin .abulk{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+#admin .abulk .abtn{font-size:13px;padding:10px 6px}
+#admin .pcard{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--ok);border-radius:16px;padding:12px;margin-bottom:10px}
+#admin .pcard.soon{border-left-color:#f59e0b}
+#admin .pcard.ended,#admin .pcard.off{border-left-color:var(--smoke);opacity:.75}
+#admin .pcard .top2{display:flex;gap:10px;align-items:flex-start}
+#admin .pcard b{font-size:14px}
+#admin .pcard .sub{font-size:12px;color:var(--mut);font-weight:600;line-height:1.45;margin-top:2px}
+#admin .st{display:inline-block;font-size:11px;font-weight:800;border-radius:8px;padding:2px 7px;margin-left:6px;background:var(--chip);color:var(--mut);vertical-align:middle}
+#admin .st.on{background:rgba(34,197,94,.18);color:var(--okd)}
+#admin .st.soon{background:rgba(245,158,11,.2);color:#b45309}
+#admin .pcard .acts{display:flex;gap:8px;margin-top:10px}
+#admin .pcard .acts .abtn{flex:1;padding:8px;font-size:13px}
+#admin .pick{max-height:230px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:6px 10px}
+#admin .pick label{display:flex;gap:8px;align-items:center;padding:6px 0;font-size:13px;font-weight:600;color:var(--tx)}
+#admin .pick h4{margin:8px 0 2px;font-size:12px;color:var(--mut)}
+#admin .pick input{width:auto;margin:0}
+#admin .apod{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+#admin .apod b{font-size:13px;display:block;margin-bottom:6px}
+#admin .g4{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#admin #ap-toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top,0px));transform:translateX(-50%) translateY(-20px);background:#15202b;color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;font-weight:700;opacity:0;pointer-events:none;transition:all .25s;z-index:50;max-width:90%;text-align:center}
+#admin #ap-toast.on{opacity:1;transform:translateX(-50%)}
+#admin #ap-toast.bad{background:#e11d2e}
+#admin .none{text-align:center;color:var(--mut);padding:20px 0;font-weight:600}
+</style>
+<div class="panel ap">
+<button class="x" onclick="ADM.close()" aria-label="Закрыть">×</button>
+<h2>Админка</h2>
+<div class="atabs" id="ap-tabs"></div>
+<div class="abody" id="ap-body"></div>
+</div>
+<div id="ap-toast"></div>
