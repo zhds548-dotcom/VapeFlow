@@ -1,340 +1,284 @@
 'use strict';
-// VapeFlow: сервер мини-аппа и админки. Без внешних зависимостей (только Node 18+).
-const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), zlib = require('zlib');
+// Telegram-бот на long polling, без внешних библиотек.
+const fs = require('fs'), path = require('path');
+const TX = require('./texts');
 
-const PORT = +process.env.PORT || 3000;
-const BOT_TOKEN = process.env.BOT_TOKEN || '';
-// ADMIN_ID: Telegram ID владельца (можно несколько через запятую). Владелец может добавлять других админов.
-const OWNERS = (process.env.ADMIN_ID || '').split(/[\s,;]+/).filter(x => /^\d+$/.test(x)).map(Number);
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-// MANAGER_ID: Telegram ID менеджера(ов), кому бот присылает заказы (по умолчанию — владельцы).
-const MANAGERS = (process.env.MANAGER_ID || '').split(/[\s,;]+/).filter(x => /^\d+$/.test(x)).map(Number);
-// DEV-режим только для проверки на своём компьютере: без токена и не на Railway.
-const DEV = process.env.DEV === '1' && !BOT_TOKEN && !process.env.RAILWAY_ENVIRONMENT;
+const TOKEN = process.env.BOT_TOKEN || '';
+const API = (process.env.TG_API_BASE || 'https://api.telegram.org') + '/bot' + TOKEN + '/';
+const WEBAPP_URL = (() => {
+  let u = String(process.env.WEBAPP_URL || '').trim() ||
+    (process.env.RAILWAY_PUBLIC_DOMAIN ? process.env.RAILWAY_PUBLIC_DOMAIN : '');
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u; // без https:// Telegram кнопку не принимает
+  return u.replace(/^http:\/\//i, 'https://').replace(/\/+$/, '');
+})();
 
-const bot = require('./bot'), broadcast = require('./broadcast'), pricing = require('./pricing'), TX = require('./texts');
-const CATALOG = JSON.parse(fs.readFileSync(path.join(__dirname, 'catalog.json'), 'utf8'));
-const LIQ = new Map(CATALOG.liquids.map(x => [x.id, x]));
-const POD = new Map(CATALOG.pods.map(x => [x.id, x]));
-const isItem = id => LIQ.has(id) || POD.has(id);
-
-// ---------- хранилище (JSON-файл) ----------
-const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { settings: Object.assign({}, CATALOG.defaults), stock: {}, hidden: {}, pods: {}, promos: [], admins: [], users: {}, orders: [], orderSeq: 1000, broadcasts: [] };
-try {
-  const j = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  db = Object.assign(db, j);
-  db.settings = Object.assign({}, CATALOG.defaults, j.settings);
-} catch (e) { /* первый запуск */ }
-let soon = null;
-function saveSoon() { if (!soon) soon = setTimeout(() => { soon = null; save(); }, 1500); }
-function save() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, DB_FILE);
-}
-
-// ---------- проверка Telegram initData ----------
-function verifyInit(raw) {
-  if (!BOT_TOKEN || typeof raw !== 'string' || raw.length > 4096) return null;
-  const p = new URLSearchParams(raw);
-  const hash = p.get('hash');
-  if (!hash) return null;
-  p.delete('hash');
-  const dcs = [...p.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([k, v]) => k + '=' + v).join('\n');
-  const secret = crypto.createHmac('sha256', 'WebAppData').update(BOT_TOKEN).digest();
-  const calc = crypto.createHmac('sha256', secret).update(dcs).digest('hex');
-  const a = Buffer.from(calc), b = Buffer.from(hash);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  const age = Date.now() / 1000 - Number(p.get('auth_date') || 0);
-  if (!(age < 172800)) return null; // не старше 48 часов
-  try { const u = JSON.parse(p.get('user') || ''); return u && Number.isInteger(u.id) ? u : null; } catch (e) { return null; }
-}
-function authUser(req) {
-  if (req._u !== undefined) return req._u;
-  let u = null;
-  const init = req.headers['x-init-data'];
-  if (init) u = verifyInit(init);
-  const dev = req.headers['x-dev-id'];
-  if (!u && DEV && /^\d{1,15}$/.test(dev || '')) u = { id: Number(dev), first_name: String(req.headers['x-dev-name'] || 'Dev').slice(0, 40), username: String(req.headers['x-dev-user'] || '').replace(/\W/g, '').slice(0, 32), language_code: 'ru' };
-  return (req._u = u);
-}
-function userId(req) { const u = authUser(req); return u ? u.id : null; }
-function role(id) {
-  if (id == null) return { admin: false, owner: false };
-  const owner = OWNERS.includes(id);
-  return { owner, admin: owner || db.admins.some(a => a.id === id) };
-}
-
-// ---------- ответы ----------
-class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
-function send(res, code, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(body);
-}
-function readBody(req) {
-  return new Promise((ok, fail) => {
-    let n = 0; const ch = [];
-    req.on('data', c => { n += c.length; if (n > 65536) { fail(new HttpError(413, 'Слишком большой запрос')); req.destroy(); } else ch.push(c); });
-    req.on('end', () => { try { ok(ch.length ? JSON.parse(Buffer.concat(ch).toString('utf8')) : {}); } catch (e) { fail(new HttpError(400, 'Некорректный запрос')); } });
-    req.on('error', fail);
+class TgError extends Error { constructor(m, code) { super(m); this.code = code; } }
+async function tg(method, params, ms) {
+  const r = await fetch(API + method, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params || {}), signal: AbortSignal.timeout(ms || 20000),
   });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) { const e = new TgError(method + ': ' + (j.description || r.status), j.error_code || r.status); e.retry = j.parameters && j.parameters.retry_after; throw e; }
+  return j.result;
 }
 
-// ---------- проверка данных ----------
-function num(v, min, max, dec, label) {
-  const n = Number(v);
-  if (v === '' || v == null || !Number.isFinite(n) || n < min || n > max) throw new HttpError(400, `${label}: число от ${min} до ${max}`);
-  const k = Math.pow(10, dec); return Math.round(n * k) / k;
-}
-function str(v, max, label, req) {
-  const s = String(v == null ? '' : v).trim().replace(/\s+/g, ' ');
-  if (req && !s) throw new HttpError(400, `${label}: заполните`);
-  if (s.length > max) throw new HttpError(400, `${label}: не длиннее ${max} символов`);
-  return s;
-}
-function isoOrNull(v, label) {
-  if (v == null || v === '') return null;
-  const t = Date.parse(v);
-  if (!Number.isFinite(t)) throw new HttpError(400, `${label}: неверная дата`);
-  return new Date(t).toISOString();
-}
-function cleanPromo(b, old) {
-  const kind = b.kind === 'minqty' ? 'minqty' : b.kind === 'percent' ? 'percent' : null;
-  if (!kind) throw new HttpError(400, 'Выберите тип акции');
-  const g = b.target || {};
-  let target;
-  if (kind === 'minqty') {
-    if (g.type !== 'liquids' && g.type !== 'pods') throw new HttpError(400, 'Для опта выберите жидкости или поды');
-    target = { type: g.type, cats: [], items: [] };
-  } else if (['all', 'liquids', 'pods'].includes(g.type)) {
-    target = { type: g.type, cats: [], items: [] };
-  } else if (g.type === 'cats') {
-    const cats = [...new Set((g.cats || []).map(String))].filter(c => CATALOG.cats.includes(c));
-    if (!cats.length) throw new HttpError(400, 'Выберите хотя бы одну категорию');
-    target = { type: 'cats', cats, items: [] };
-  } else if (g.type === 'items') {
-    const items = [...new Set((g.items || []).map(String))].filter(isItem);
-    if (!items.length) throw new HttpError(400, 'Выберите хотя бы один товар');
-    target = { type: 'items', cats: [], items };
-  } else throw new HttpError(400, 'Выберите, на что действует акция');
-  const p = {
-    id: old ? old.id : crypto.randomBytes(4).toString('hex'),
-    name: str(b.name, 80, 'Название', true),
-    nameUk: str(b.nameUk, 80, 'Название (UA)', false),
-    kind, target,
-    percent: kind === 'percent' ? Math.round(num(b.percent, 1, 90, 0, 'Скидка, %')) : 0,
-    minQty: kind === 'minqty' ? Math.round(num(b.minQty, 1, 1000, 0, 'Опт от, шт.')) : 0,
-    from: isoOrNull(b.from, 'Начало'),
-    to: isoOrNull(b.to, 'Конец'),
-    enabled: b.enabled !== false,
-    createdAt: old ? old.createdAt : new Date().toISOString(),
-  };
-  if (p.from && p.to && Date.parse(p.to) <= Date.parse(p.from)) throw new HttpError(400, 'Конец акции должен быть позже начала');
-  return p;
+const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const langOf = code => (String(code || '').toLowerCase().startsWith('uk') ? 'uk' : 'ru');
+
+let store; // { db, saveSoon }
+
+function remember(from, extra) {
+  if (!from || from.is_bot) return null;
+  const users = store.db.users;
+  const u = users[from.id] || (users[from.id] = { id: from.id, joinedAt: new Date().toISOString() });
+  u.username = from.username || '';
+  u.name = [from.first_name, from.last_name].filter(Boolean).join(' ');
+  if (from.language_code) u.lang = langOf(from.language_code);
+  u.lastSeen = new Date().toISOString();
+  Object.assign(u, extra);
+  store.saveSoon();
+  return u;
 }
 
-// ---------- представления ----------
-function publicConfig(id) {
-  const now = Date.now();
-  return {
-    now,
-    me: role(id),
-    settings: db.settings,
-    stock: db.stock,
-    hidden: db.hidden,
-    pods: db.pods,
-    // отдаём включённые и ещё не закончившиеся акции; даты проверяет сам мини-апп
-    promos: db.promos.filter(p => p.enabled && !(p.to && Date.parse(p.to) <= now)),
-  };
+function mainKeyboard(L) {
+  const t = TX[L], rows = [];
+  if (WEBAPP_URL) rows.push([{ text: t.btnShop, web_app: { url: WEBAPP_URL } }]);
+  rows.push([{ text: t.btnAbout, callback_data: 'about' }, { text: t.btnSupport, callback_data: 'support' }]);
+  return { inline_keyboard: rows };
 }
-function adminState(id) {
-  return { now: Date.now(), me: Object.assign({ id }, role(id)), settings: db.settings, stock: db.stock, hidden: db.hidden, pods: db.pods, promos: db.promos, admins: db.admins, owners: OWNERS };
+function aboutKeyboard(L) {
+  const t = TX[L], rows = [];
+  if (WEBAPP_URL) rows.push([{ text: t.btnShop, web_app: { url: WEBAPP_URL } }]);
+  rows.push([{ text: t.btnSupport, callback_data: 'support' }]);
+  rows.push([{ text: t.btnBack, callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
 }
-
-// ---------- маршруты ----------
-const routes = {};
-const get = (p, fn) => (routes['GET ' + p] = fn);
-const post = (p, fn) => (routes['POST ' + p] = fn);
-const ADMIN = { admin: true }, OWNER = { owner: true };
-
-get('/api/config', (req, id) => publicConfig(id));
-get('/healthz', () => ({ ok: true }));
-
-get('/api/admin/ui', () => ({
-  html: fs.readFileSync(findFile('admin', 'ui.html'), 'utf8'),
-  js: fs.readFileSync(findFile('admin', 'ui.js'), 'utf8'),
-}));
-get('/api/admin/state', (req, id) => adminState(id));
-
-post('/api/admin/stock', (b, id) => {
-  const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter(isItem);
-  if (!ids.length) throw new HttpError(400, 'Нет товаров');
-  ids.forEach(i => { if (b.stock) delete db.stock[i]; else db.stock[i] = false; });
-  save(); return { state: adminState(id) };
-});
-post('/api/admin/hidden', (b, id) => {
-  const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter(isItem);
-  if (!ids.length) throw new HttpError(400, 'Нет товаров');
-  ids.forEach(i => { if (b.hidden) db.hidden[i] = true; else delete db.hidden[i]; });
-  save(); return { state: adminState(id) };
-});
-post('/api/admin/prices', (b, id) => {
-  const s = b.settings || {};
-  const settings = {
-    price: num(s.price, 0.01, 10000, 2, 'Цена банки, $'),
-    uah: num(s.uah, 1, 1000000, 2, 'Цена банки, ₴'),
-    liqMin: Math.round(num(s.liqMin, 1, 1000, 0, 'Опт на жидкости от')),
-    podOpt: Math.round(num(s.podOpt, 1, 1000, 0, 'Опт на поды от')),
-  };
-  const pods = {};
-  for (const [pid, v] of Object.entries(b.pods || {})) {
-    const def = POD.get(pid); if (!def) continue;
-    const o = { r: num(v.r, 1, 1000000, 2, 'Розница ₴'), o: num(v.o, 1, 1000000, 2, 'Опт ₴'), rd: num(v.rd, 0.01, 100000, 2, 'Розница $'), od: num(v.od, 0.01, 100000, 2, 'Опт $') };
-    if (o.r !== def.r || o.o !== def.o || o.rd !== def.rd || o.od !== def.od) pods[pid] = o;
-  }
-  db.settings = settings; db.pods = pods;
-  save(); return { state: adminState(id) };
-});
-post('/api/admin/promo', (b, id) => {
-  let old = null;
-  if (b.id) { old = db.promos.find(p => p.id === b.id); if (!old) throw new HttpError(404, 'Акция не найдена'); }
-  if (!old && db.promos.length >= 200) throw new HttpError(400, 'Слишком много акций, удалите старые');
-  const p = cleanPromo(b, old);
-  if (old) db.promos[db.promos.indexOf(old)] = p; else db.promos.unshift(p);
-  save(); return { state: adminState(id), id: p.id };
-});
-post('/api/admin/promo/toggle', (b, id) => {
-  const p = db.promos.find(x => x.id === b.id); if (!p) throw new HttpError(404, 'Акция не найдена');
-  p.enabled = !!b.enabled; save(); return { state: adminState(id) };
-});
-post('/api/admin/promo/delete', (b, id) => {
-  const n = db.promos.length; db.promos = db.promos.filter(x => x.id !== b.id);
-  if (db.promos.length === n) throw new HttpError(404, 'Акция не найдена');
-  save(); return { state: adminState(id) };
-});
-post('/api/admin/admins/add', (b, id) => {
-  const uid = Number(b.id);
-  if (!Number.isInteger(uid) || uid <= 0 || uid > 1e13) throw new HttpError(400, 'Telegram ID — только цифры');
-  if (OWNERS.includes(uid) || db.admins.some(a => a.id === uid)) throw new HttpError(400, 'Этот админ уже добавлен');
-  if (db.admins.length >= 50) throw new HttpError(400, 'Слишком много админов');
-  db.admins.push({ id: uid, name: str(b.name, 40, 'Имя', false) || String(uid), addedAt: new Date().toISOString(), addedBy: id });
-  save(); return { state: adminState(id) };
-});
-post('/api/admin/admins/remove', (b, id) => {
-  const uid = Number(b.id), n = db.admins.length;
-  db.admins = db.admins.filter(a => a.id !== uid);
-  if (db.admins.length === n) throw new HttpError(404, 'Админ не найден');
-  save(); return { state: adminState(id) };
-});
-
-get('/api/admin/broadcast/state', () => broadcast.state());
-post('/api/admin/broadcast/draft', b => {
-  const p = db.promos.find(x => x.id === b.promoId); if (!p) throw new HttpError(404, 'Акция не найдена');
-  return broadcast.draft(p);
-});
-post('/api/admin/broadcast/test', async (b, id) => {
-  try { await broadcast.test(id, b.ru, b.uk); } catch (e) { throw new HttpError(400, e.message); }
-  return { ok: true };
-});
-post('/api/admin/broadcast/send', (b, id) => {
-  if (b.confirm !== true) throw new HttpError(400, 'Нужно подтверждение');
-  try { broadcast.send(id, b.ru, b.uk); } catch (e) { throw new HttpError(400, e.message); }
-  return broadcast.state();
-});
-
-const lastOrder = new Map();
-const NAME = u => [u.first_name, u.last_name].filter(Boolean).join(' ') || 'без имени';
-post('/api/order', async (b, id, req) => {
-  if (id == null) throw new HttpError(401, 'Откройте магазин из Telegram, чтобы оформить заказ');
-  const now = Date.now();
-  if (now - (lastOrder.get(id) || 0) < 8000) throw new HttpError(429, 'Подождите несколько секунд');
-  let calc;
-  try { calc = pricing.compute(db, b.cart, now); }
-  catch (e) { if (e instanceof pricing.OrderError) throw new HttpError(409, e.message); throw e; }
-  if (lastOrder.size > 5000) lastOrder.clear();
-  lastOrder.set(id, now);
-  const u = authUser(req), L = b.lang === 'uk' ? 'uk' : 'ru';
-  const num = ++db.orderSeq;
-  const order = { id: num, userId: id, username: u.username || '', name: NAME(u), lines: calc.lines, usd: calc.usd, uah: calc.uah, createdAt: new Date(now).toISOString(), delivered: false };
-  db.orders.push(order); if (db.orders.length > 500) db.orders.splice(0, db.orders.length - 500);
-
-  const lines = calc.lines.map(pricing.lineText).join('\n');
-  const custText = TX[L].ord + num + '\n\n' + TX[L].items + '\n' + lines + '\n\n' + TX[L].sum + pricing.totalText(calc);
-  const e = bot.esc;
-  const mgrText = '🛒 <b>Новый заказ #' + num + '</b>\n\n👤 ' + e(NAME(u)) + '\n🔗 ' + (u.username ? '@' + e(u.username) : 'без username, ID ' + id) +
-    '\n\n<b>Товары:</b>\n' + e(lines) + '\n\n<b>Сумма:</b> ' + e(pricing.totalText(calc));
-  const targets = MANAGERS.length ? MANAGERS : OWNERS;
-  const markup = { inline_keyboard: [[{ text: '✉️ Написать клиенту', url: u.username ? 'https://t.me/' + u.username : 'tg://user?id=' + id }]] };
-  order.delivered = bot.enabled && targets.length ? await bot.sendTo(targets, mgrText, markup) : false;
-  if (!order.delivered) console.warn('! Заказ #' + num + ' не доставлен менеджеру (проверьте MANAGER_ID и что менеджер нажал /start у бота)');
-  save();
-  if (bot.enabled) bot.sendTo([id], TX[L].custDone).catch(() => {});
-  return { ok: true, id: num, text: custText, delivered: order.delivered };
-});
-
-const NEEDS_OWNER = new Set(['/api/admin/admins/add', '/api/admin/admins/remove']);
-
-// ---------- страница мини-аппа ----------
-// Файлы ищем и в папках, и в корне (если GitHub загрузил всё без папок).
-function findFile(...parts) {
-  const name = parts[parts.length - 1];
-  for (const p of [path.join(__dirname, ...parts), path.join(__dirname, name)]) if (fs.existsSync(p)) return p;
-  return path.join(__dirname, ...parts);
+function supportKeyboard(L) {
+  const t = TX[L], rows = [];
+  rows.push([{ text: t.btnWrite, url: 'https://t.me/' + TX.SUPPORT }]);
+  if (WEBAPP_URL) rows.push([{ text: t.btnShop, web_app: { url: WEBAPP_URL } }]);
+  rows.push([{ text: t.btnBack, callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
 }
-const INDEX = findFile('public', 'index.html');
-let indexCache = null;
-function indexPage() {
-  const st = fs.statSync(INDEX);
-  if (!indexCache || indexCache.m !== st.mtimeMs) {
-    const raw = fs.readFileSync(INDEX);
-    indexCache = { m: st.mtimeMs, raw, gz: zlib.gzipSync(raw, { level: 9 }) };
-  }
-  return indexCache;
+// Клавиатура запроса отзыва: кнопка ведёт в мини-апп сразу на раздел «Отзывы».
+function reviewKeyboard(L) {
+  const t = TX[L], rows = [];
+  if (WEBAPP_URL) rows.push([{ text: t.btnReview, web_app: { url: WEBAPP_URL + '#reviews' } }]);
+  return { inline_keyboard: rows };
 }
 
-const server = http.createServer(async (req, res) => {
+// Экраны бота: у каждого своя картинка (assets/*.jpg), текст и кнопки.
+const SCREENS = {
+  menu:    { photo: 'welcome', text: L => TX[L].welcome, kb: mainKeyboard },
+  about:   { photo: 'about',   text: L => TX[L].about,   kb: aboutKeyboard },
+  support: { photo: 'support', text: L => TX[L].support, kb: supportKeyboard },
+};
+const fileIds = {}; // кэш file_id: после первой отправки Telegram хранит картинку у себя
+function photoBlob(name) {
+  return new Blob([fs.readFileSync(path.join(__dirname, 'assets', name + '.jpg'))], { type: 'image/jpeg' });
+}
+async function tgForm(method, fields, name) {
+  const fd = new FormData();
+  for (const k of Object.keys(fields)) fd.append(k, typeof fields[k] === 'object' ? JSON.stringify(fields[k]) : String(fields[k]));
+  fd.append('photo', photoBlob(name), name + '.jpg');
+  const r = await fetch(API + method, { method: 'POST', body: fd, signal: AbortSignal.timeout(30000) });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) { const e = new TgError(method + ': ' + (j.description || r.status), j.error_code || r.status); throw e; }
+  return j.result;
+}
+function rememberFileId(name, msg) {
+  const ph = msg && msg.photo;
+  if (ph && ph.length) fileIds[name] = ph[ph.length - 1].file_id;
+}
+async function sendScreen(chat, key, L) {
+  const sc = SCREENS[key], caption = sc.text(L), markup = sc.kb(L);
   try {
-    const url = new URL(req.url, 'http://x');
-    const p = url.pathname;
-    if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-      const c = indexPage();
-      const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
-      res.writeHead(200, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding' }, gz ? { 'Content-Encoding': 'gzip' } : {}));
-      return res.end(gz ? c.gz : c.raw);
-    }
-    if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
-    if (!p.startsWith('/api/') && p !== '/healthz') { res.writeHead(404); return res.end('Not found'); }
-    const key = req.method + ' ' + p;
-    const fn = routes[key];
-    if (!fn) throw new HttpError(404, 'Не найдено');
-    const id = userId(req);
-    if (p.startsWith('/api/admin/')) {
-      const r = role(id);
-      if (!r.admin) throw new HttpError(id == null ? 401 : 403, 'Нет доступа');
-      if (NEEDS_OWNER.has(p) && !r.owner) throw new HttpError(403, 'Это может только владелец');
-    }
-    const arg = req.method === 'POST' ? await readBody(req) : req;
-    send(res, 200, await fn(arg, id, req));
+    const f = { chat_id: chat, caption, parse_mode: 'HTML', reply_markup: markup };
+    const m = fileIds[sc.photo]
+      ? await tg('sendPhoto', Object.assign({ photo: fileIds[sc.photo] }, f))
+      : await tgForm('sendPhoto', f, sc.photo);
+    rememberFileId(sc.photo, m);
   } catch (e) {
-    if (!(e instanceof HttpError)) console.error(e);
-    send(res, e instanceof HttpError ? e.code : 500, { error: e instanceof HttpError ? e.message : 'Ошибка сервера' });
+    if (e.code === 403) throw e;
+    console.error('sendPhoto:', e.message);
+    await tg('sendMessage', { chat_id: chat, text: caption, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
   }
-});
-
-if (require.main === module) {
-  const bye = () => { try { save(); } catch (e) { /* ничего */ } process.exit(0); };
-  process.on('SIGTERM', bye); process.on('SIGINT', bye);
-  server.listen(PORT, () => {
-    console.log('VapeFlow на порту ' + PORT);
-    if (!OWNERS.length) console.warn('! Не задана переменная ADMIN_ID — админки не будет ни у кого');
-    if (!MANAGERS.length) console.warn('! Не задана переменная MANAGER_ID: заказы будут приходить владельцам (ADMIN_ID)');
-    if (!BOT_TOKEN && !DEV) console.warn('! Не задана переменная BOT_TOKEN — Telegram не сможет подтвердить админа');
-    bot.start({ db, saveSoon });
-    broadcast.start({ db, saveSoon, save });
-    if (DEV) console.warn('! DEV-режим: админа можно подделать заголовком. Только для проверки на своём компьютере');
-  });
 }
-module.exports = { server, verifyInit };
+async function showScreen(chat, mid, key, L, wasPhoto) {
+  const sc = SCREENS[key], caption = sc.text(L), markup = sc.kb(L);
+  try {
+    if (!wasPhoto) throw new TgError('not a photo message', 400);
+    if (fileIds[sc.photo]) {
+      await tg('editMessageMedia', { chat_id: chat, message_id: mid, reply_markup: markup,
+        media: { type: 'photo', media: fileIds[sc.photo], caption, parse_mode: 'HTML' } });
+    } else {
+      const m = await tgForm('editMessageMedia', { chat_id: chat, message_id: mid, reply_markup: markup,
+        media: { type: 'photo', media: 'attach://photo', caption, parse_mode: 'HTML' } }, sc.photo);
+      rememberFileId(sc.photo, m);
+    }
+  } catch (e) {
+    if (/not modified/i.test(e.message)) return;
+    await sendScreen(chat, key, L);
+    await tg('deleteMessage', { chat_id: chat, message_id: mid }).catch(() => {});
+  }
+}
+
+async function onMessage(m) {
+  if (!m.chat || m.chat.type !== 'private') return;
+  const u = remember(m.from, { blocked: false });
+  if (!u) return;
+  const L = u.lang || 'ru';
+  await sendScreen(m.chat.id, 'menu', L)
+    .catch(e => { if (e.code === 403) { remember(m.from, { blocked: true }); return; } throw e; });
+}
+
+async function onCallback(c) {
+  const u = remember(c.from, { blocked: false });
+  const L = (u && u.lang) || 'ru';
+  const chat = c.message && c.message.chat && c.message.chat.id, mid = c.message && c.message.message_id;
+  if (!chat) return;
+
+  // callback от кнопки «⭐ Попросить отзыв» в сообщении менеджеру:
+  // data = 'rv_<userId>_<lang>'
+  if (c.data && c.data.startsWith('rv_')) {
+    const parts = c.data.split('_');
+    const targetId = Number(parts[1]);
+    const targetLang = parts[2] === 'uk' ? 'uk' : 'ru';
+    if (!Number.isFinite(targetId) || targetId <= 0) {
+      await tg('answerCallbackQuery', { callback_query_id: c.id, text: 'Некорректный ID', show_alert: false }).catch(() => {});
+      return;
+    }
+    const ok = await askReview(targetId, targetLang);
+    await tg('answerCallbackQuery', {
+      callback_query_id: c.id,
+      text: ok ? '✅ Запрос отзыва отправлен покупателю' : '❌ Не удалось отправить (возможно, заблокировал бота)',
+      show_alert: !ok
+    }).catch(() => {});
+    // Помечаем кнопку как использованную (убираем её, чтобы не спамить)
+    if (ok && mid) {
+      try {
+        await tg('editMessageReplyMarkup', { chat_id: chat, message_id: mid, reply_markup: { inline_keyboard: [[
+          { text: '✅ Отзыв запрошен', callback_data: 'noop' }
+        ]] } });
+      } catch (_) {}
+    }
+    return;
+  }
+
+  if (c.data === 'noop') {
+    await tg('answerCallbackQuery', { callback_query_id: c.id }).catch(() => {});
+    return;
+  }
+
+  await tg('answerCallbackQuery', { callback_query_id: c.id }).catch(() => {});
+  const key = c.data === 'about' ? 'about' : c.data === 'support' ? 'support' : 'menu';
+  await showScreen(chat, mid, key, L, !!(c.message.photo && c.message.photo.length));
+}
+
+function onMyChatMember(x) {
+  if (!x.chat || x.chat.type !== 'private') return;
+  const st = x.new_chat_member && x.new_chat_member.status;
+  if (st === 'kicked' || st === 'left') remember(x.from, { blocked: true });
+  else if (st === 'member') remember(x.from, { blocked: false });
+}
+
+async function handle(u) {
+  if (u.message) return onMessage(u.message);
+  if (u.callback_query) return onCallback(u.callback_query);
+  if (u.my_chat_member) return onMyChatMember(u.my_chat_member);
+}
+
+let running = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function loop() {
+  let offset = 0;
+  while (running) {
+    try {
+      const ups = await tg('getUpdates', { offset, timeout: 30, allowed_updates: ['message', 'callback_query', 'my_chat_member'] }, 45000);
+      for (const u of ups) {
+        offset = u.update_id + 1;
+        handle(u).catch(e => console.error('bot:', e.message));
+      }
+    } catch (e) {
+      if (!running) break;
+      console.error('bot poll:', e.message);
+      await sleep(e.code === 409 ? 5000 : 3000);
+    }
+  }
+}
+
+async function start(s) {
+  store = s;
+  if (!TOKEN) { console.warn('! BOT_TOKEN не задан: бот не запущен'); return; }
+  if (!WEBAPP_URL) console.warn('! Не знаю адрес магазина: задайте WEBAPP_URL (https://...). Без него кнопки «Открыть магазин» не будет');
+  try {
+    const me = await tg('getMe');
+    console.log('Бот @' + me.username + ' запущен');
+    await tg('deleteWebhook');
+    await tg('setMyCommands', { commands: [{ command: 'start', description: 'Главное меню' }] });
+    if (WEBAPP_URL) await tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Магазин', web_app: { url: WEBAPP_URL } } });
+  } catch (e) { console.error('Не удалось подключиться к Telegram:', e.message); }
+  running = true; loop();
+}
+function stop() { running = false; }
+
+async function sendTo(ids, text, markup) {
+  let ok = false;
+  for (const id of ids) {
+    try { await tg('sendMessage', { chat_id: id, text, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } }); ok = true; }
+    catch (e) {
+      if (markup && /BUTTON/i.test(e.message)) {
+        try { await tg('sendMessage', { chat_id: id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } }); ok = true; continue; } catch (e2) { e = e2; }
+      }
+      console.error('Не доставлено ' + id + ': ' + e.message);
+    }
+  }
+  return ok;
+}
+
+/* ============================================================
+   Запрос отзыва у покупателя
+   ============================================================ */
+
+/**
+ * Отправляет покупателю просьбу оставить отзыв с кнопкой, ведущей в раздел «Отзывы».
+ * @param {number|string} chatId — Telegram ID покупателя
+ * @param {string}        lang   — "ru" | "uk"
+ * @returns {Promise<boolean>}
+ */
+async function askReview(chatId, lang) {
+  if (!chatId) return false;
+  if (!WEBAPP_URL) {
+    console.warn('[askReview] WEBAPP_URL не задан — кнопка не сработает');
+  }
+  const L = (lang === 'uk') ? 'uk' : 'ru';
+  const t = TX[L];
+  try {
+    await tg('sendMessage', {
+      chat_id: chatId,
+      text: t.reviewAsk,
+      parse_mode: 'HTML',
+      reply_markup: reviewKeyboard(L),
+      link_preview_options: { is_disabled: true }
+    });
+    return true;
+  } catch (e) {
+    if (e.code === 403) {
+      try {
+        if (store && store.db && store.db.users && store.db.users[chatId]) {
+          store.db.users[chatId].blocked = true;
+          store.saveSoon();
+        }
+      } catch (_) {}
+    }
+    console.error('[askReview] send failed:', e.message);
+    return false;
+  }
+}
+
+module.exports = {
+  start, stop, tg, sendTo, askReview, esc, langOf,
+  enabled: !!TOKEN, webappUrl: WEBAPP_URL
+};
