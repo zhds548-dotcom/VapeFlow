@@ -184,9 +184,10 @@ const ADMIN = { admin: true }, OWNER = { owner: true };
 get('/api/config', (req, id) => publicConfig(id));
 get('/healthz', () => ({ ok: true }));
 
+const pickFile = (...parts) => parts.map(p => path.join(__dirname, ...p)).find(p => fs.existsSync(p)) || path.join(__dirname, ...parts[0]);
 get('/api/admin/ui', () => ({
-  html: fs.readFileSync(path.join(__dirname, 'admin', 'ui.html'), 'utf8'),
-  js: fs.readFileSync(path.join(__dirname, 'admin', 'ui.js'), 'utf8'),
+  html: fs.readFileSync(pickFile(['admin', 'ui.html'], ['ui.html']), 'utf8'),
+  js: fs.readFileSync(pickFile(['admin', 'ui.js'], ['ui.js']), 'utf8'),
 }));
 get('/api/admin/state', (req, id) => adminState(id));
 
@@ -323,7 +324,7 @@ post('/api/order', async (b, id, req) => {
 const NEEDS_OWNER = new Set(['/api/admin/admins/add', '/api/admin/admins/remove']);
 
 // ---------- страница мини-аппа ----------
-const INDEX = path.join(__dirname, 'public', 'index.html');
+const INDEX = pickFile(['public', 'index.html'], ['index.html']);
 let indexCache = null;
 function indexPage() {
   const st = fs.statSync(INDEX);
