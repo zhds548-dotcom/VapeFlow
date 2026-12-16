@@ -78,7 +78,10 @@ const SCREENS = {
 };
 const fileIds = {}; // кэш file_id: после первой отправки Telegram хранит картинку у себя
 function photoBlob(name) {
-  return new Blob([fs.readFileSync(path.join(__dirname, 'assets', name + '.jpg'))], { type: 'image/jpeg' });
+  const p = fs.existsSync(path.join(__dirname, 'assets', name + '.jpg'))
+    ? path.join(__dirname, 'assets', name + '.jpg')
+    : path.join(__dirname, name + '.jpg');
+  return new Blob([fs.readFileSync(p)], { type: 'image/jpeg' });
 }
 // Запрос к Telegram с загрузкой файла (multipart), нужен для отправки фото с диска.
 async function tgForm(method, fields, name) {
