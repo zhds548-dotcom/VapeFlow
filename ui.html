@@ -1,9 +1,9 @@
 <style>
 #admin .ap{position:relative;height:94%;max-height:94%;max-width:640px;display:flex;flex-direction:column;padding-bottom:0}
 #admin .ap h2{padding-right:30px}
-#admin .atabs{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin:0 0 12px}
+#admin .atabs{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 12px}
 #admin .atabs button,#admin .aseg button,#admin .achips button,#admin .abtn{font-family:inherit;font-weight:800;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--mut);border-radius:14px;box-shadow:0 3px 0 var(--line)}
-#admin .atabs button{padding:11px 0;font-size:11px;letter-spacing:-.2px}
+#admin .atabs button{flex:1 1 auto;padding:9px 10px;font-size:12px;letter-spacing:-.2px;white-space:nowrap}
 #admin .atabs button.on,#admin .aseg button.on,#admin .achips button.on{background:var(--ac);color:#fff;border-color:var(--ac);box-shadow:0 3px 0 var(--acd)}
 #admin .abody{flex:1;overflow:auto;padding:2px 2px calc(24px + env(safe-area-inset-bottom,0px))}
 #admin .aseg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}

@@ -2,7 +2,7 @@
 window.ADM = (function () {
   var BS = null, B = { ru: "", uk: "" }, bpoll = null, S = null, tab = "stock", sub = "liq", cat = "all", q = "", F = null, off = 0;
   var root = document.getElementById("admin"), body = function () { return document.getElementById("ap-body"); };
-  var TABS = [["stock", "Наличие"], ["prices", "Цены и опт"], ["promo", "Акции"], ["bcast", "Рассылка"], ["admins", "Админы"]];
+  var TABS = [["stock", "Наличие"], ["prices", "Цены и опт"], ["promo", "Акции"], ["bcast", "Рассылка"], ["orders", "Заказы"], ["reviews", "Отзывы"], ["admins", "Админы"]];
   var timer;
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
@@ -41,7 +41,7 @@ window.ADM = (function () {
     }).join("");
     if (tab !== "bcast") stopPoll();
     var b = body(); if (!S) { b.innerHTML = '<div class="none">Загрузка…</div>'; return; }
-    ({ stock: viewStock, prices: viewPrices, promo: viewPromo, bcast: viewBcast, admins: viewAdmins })[tab]();
+    ({ stock: viewStock, prices: viewPrices, promo: viewPromo, bcast: viewBcast, orders: viewOrders, reviews: viewReviews, admins: viewAdmins })[tab]();
   }
 
   /* ---------- наличие ---------- */
@@ -246,6 +246,51 @@ window.ADM = (function () {
   }
   function bvals() { var r = document.getElementById("bc-ru"), u = document.getElementById("bc-uk"); B.ru = r ? r.value : B.ru; B.uk = u ? u.value : B.uk; return B; }
 
+  /* ---------- заказы ---------- */
+  function viewOrders() {
+    var list = S.orders || [];
+    if (!list.length) { body().innerHTML = '<div class="none">Заказов пока нет</div>'; return; }
+    var h = "";
+    list.forEach(function (o) {
+      var st = o.reviewLeft ? '<span class="st on">Отзыв оставлен ⭐</span>'
+        : o.reviewRequested ? '<span class="st soon">Запрос отправлен</span>'
+        : '<span class="st">Новый</span>';
+      var link = o.username ? "https://t.me/" + esc(o.username) : "tg://user?id=" + o.userId;
+      var itemsTxt = (o.lines || []).map(function (l) { return esc(l.name) + " × " + l.qty; }).join(", ");
+      h += '<div class="pcard ' + (o.reviewLeft ? "on" : o.reviewRequested ? "soon" : "off") + '">' +
+        '<div class="top2"><div style="flex:1"><b>Заказ #' + o.id + "</b>" + st +
+        '<div class="sub">👤 ' + esc(o.name) + (o.username ? " (@" + esc(o.username) + ")" : " (ID " + o.userId + ")") +
+        "<br>" + itemsTxt + "<br><b>$" + o.usd + " · " + o.uah + " ₴</b></div></div></div>" +
+        '<div class="acts">' +
+        '<a class="abtn" href="' + link + '" target="_blank" style="text-align:center;text-decoration:none">✉️ Написать</a>' +
+        (o.reviewRequested ? "" : '<button class="abtn pri" data-reqrev="' + o.id + '">✅ Принят · Запросить отзыв</button>') +
+        "</div></div>";
+    });
+    body().innerHTML = h;
+  }
+
+  /* ---------- отзывы ---------- */
+  function viewReviews() {
+    var list = S.reviews || [];
+    var h = '<div class="acard"><h3>Добавить отзыв</h3>' +
+      '<div class="g2"><label class="f">Имя автора<input id="rv-au" type="text" maxlength="40" placeholder="Максим К."></label>' +
+      '<label class="f">Оценка<select id="rv-st"><option value="5">5 ⭐</option><option value="4">4 ⭐</option><option value="3">3 ⭐</option><option value="2">2 ⭐</option><option value="1">1 ⭐</option></select></label></div>' +
+      '<label class="f">Покупка (необязательно)<input id="rv-tg" type="text" maxlength="50" placeholder="Жидкости · опт"></label>' +
+      '<label class="f">Текст отзыва<textarea id="rv-tx" maxlength="600" style="min-height:80px" placeholder="Отличный магазин, всё приехало быстро!"></textarea></label>' +
+      '<button class="abtn pri full" data-act="addrev">Добавить отзыв</button></div>';
+    h += '<div class="acard"><h3>Все отзывы (' + list.length + ")</h3>";
+    if (!list.length) h += '<div class="none">Отзывов пока нет</div>';
+    list.forEach(function (r) {
+      var txt = r.text || r.ru || r.uk || "";
+      h += '<div class="ar"><div class="ai"><b>' + esc(r.author) + " · " + "★".repeat(r.stars || 5) + "</b>" +
+        (r.tag ? "<small>" + esc(r.tag) + "</small>" : "") +
+        '<div style="font-size:12px;font-weight:500;color:var(--tx);margin-top:4px;line-height:1.35">' + esc(txt) + "</div></div>" +
+        '<button class="abtn red" data-rdel="' + esc(r.id) + '" style="padding:7px 10px;font-size:12px;flex:none">Удалить</button></div>';
+    });
+    h += "</div>";
+    body().innerHTML = h;
+  }
+
   /* ---------- админы ---------- */
   function viewAdmins() {
     var own = S.me.owner;
@@ -300,6 +345,22 @@ window.ADM = (function () {
       send("/api/admin/admins/add", { id: document.getElementById("pa-id").value, name: document.getElementById("pa-name").value }, "Админ добавлен").then(function (r) { if (r) viewAdmins(); });
     }
     else if (d("data-ar")) { var aid = d("data-ar"); ask("Убрать этого админа?", function () { send("/api/admin/admins/remove", { id: aid }, "Админ убран").then(function () { viewAdmins(); }); }); }
+    else if (d("data-reqrev")) {
+      var oid = +d("data-reqrev");
+      send("/api/admin/orders/request-review", { id: oid }, "Запрос на отзыв отправлен клиенту").then(function (r) { if (r) viewOrders(); });
+    }
+    else if (d("data-act") === "addrev") {
+      send("/api/admin/reviews/add", {
+        author: document.getElementById("rv-au").value,
+        stars: document.getElementById("rv-st").value,
+        tag: document.getElementById("rv-tg").value,
+        text: document.getElementById("rv-tx").value
+      }, "Отзыв добавлен").then(function (r) { if (r) viewReviews(); });
+    }
+    else if (d("data-rdel")) {
+      var rid = d("data-rdel");
+      ask("Удалить отзыв?", function () { send("/api/admin/reviews/delete", { id: rid }, "Отзыв удалён").then(function () { viewReviews(); }); });
+    }
   });
   root.addEventListener("change", function (e) {
     var i = e.target;
