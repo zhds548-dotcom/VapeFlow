@@ -63,6 +63,13 @@ function supportKeyboard(L) {
   return { inline_keyboard: rows };
 }
 
+// Клавиатура для запроса отзыва: кнопка открывает мини-апп сразу на разделе «Отзывы»
+function reviewKeyboard(L) {
+  const t = TX[L], rows = [];
+  if (WEBAPP_URL) rows.push([{ text: t.btnReview, web_app: { url: WEBAPP_URL + '#reviews' } }]);
+  return { inline_keyboard: rows };
+}
+
 // Экраны бота: у каждого своя картинка (assets/*.jpg), текст и кнопки.
 const SCREENS = {
   menu:    { photo: 'welcome', text: L => TX[L].welcome, kb: mainKeyboard },
@@ -71,9 +78,7 @@ const SCREENS = {
 };
 const fileIds = {}; // кэш file_id: после первой отправки Telegram хранит картинку у себя
 function photoBlob(name) {
-  const f = [path.join(__dirname, 'assets', name + '.jpg'), path.join(__dirname, name + '.jpg')].find(p => fs.existsSync(p));
-  if (!f) throw new Error('нет файла картинки ' + name + '.jpg (папка assets или корень проекта)');
-  return new Blob([fs.readFileSync(f)], { type: 'image/jpeg' });
+  return new Blob([fs.readFileSync(path.join(__dirname, 'assets', name + '.jpg'))], { type: 'image/jpeg' });
 }
 // Запрос к Telegram с загрузкой файла (multipart), нужен для отправки фото с диска.
 async function tgForm(method, fields, name) {
@@ -206,4 +211,51 @@ async function sendTo(ids, text, markup) {
   return ok;
 }
 
-module.exports = { start, stop, tg, sendTo, esc, langOf, enabled: !!TOKEN, webappUrl: WEBAPP_URL };
+/* ============================================================
+   ОТЗЫВЫ — запрос отзыва у покупателя после принятия заказа
+   ============================================================ */
+
+/**
+ * Отправляет покупателю просьбу оставить отзыв с кнопкой, открывающей мини-апп
+ * сразу на раздел «Отзывы» (#reviews).
+ *
+ * Вызывать в момент, когда админ принял заказ и написал покупателю.
+ *
+ * @param {number|string} chatId — Telegram ID покупателя
+ * @param {string}        lang   — "ru" | "uk" (по умолчанию "ru")
+ * @returns {Promise<boolean>}   — true, если сообщение доставлено
+ */
+async function askReview(chatId, lang) {
+  if (!chatId) return false;
+  if (!WEBAPP_URL) {
+    console.warn('[askReview] WEBAPP_URL не задан — кнопка «Оставить отзыв» не будет работать');
+  }
+  const L = (lang === 'uk') ? 'uk' : 'ru';
+  const t = TX[L];
+  const text = t.reviewAsk;
+  const markup = reviewKeyboard(L);
+  try {
+    await tg('sendMessage', {
+      chat_id: chatId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: markup,
+      link_preview_options: { is_disabled: true }
+    });
+    return true;
+  } catch (e) {
+    // 403 — пользователь заблокировал бота, помечаем
+    if (e.code === 403) {
+      try { if (store && store.db && store.db.users && store.db.users[chatId]) {
+        store.db.users[chatId].blocked = true; store.saveSoon();
+      } } catch (_) {}
+    }
+    console.error('[askReview] send failed:', e.message);
+    return false;
+  }
+}
+
+module.exports = {
+  start, stop, tg, sendTo, askReview, esc, langOf,
+  enabled: !!TOKEN, webappUrl: WEBAPP_URL
+};
